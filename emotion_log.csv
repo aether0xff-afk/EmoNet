@@ -1,0 +1,2 @@
+turn,user_text,raw_D,raw_S,raw_NE,raw_M,brain_D,brain_S,brain_NE,brain_M,mood_D,mood_S,mood_NE,mood_M,steps
+1,안녕?,0.500,0.700,0.200,0.300,0.500,0.534,0.445,0.468,0.500,0.588,0.358,0.416,32
