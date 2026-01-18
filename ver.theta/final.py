@@ -243,8 +243,29 @@ class Edge:
     dst: "Neuron"
     W: float
 
+<<<<<<< Updated upstream
+    def _init_graph(self, node_count: int) -> None:
+        self.graph.clear()
+        self.positions.clear()
+        self.node_types.clear()
+        self.node_activity.clear()
+        angle_step = 2 * 3.14159 / node_count
+        for i in range(node_count):
+            angle = angle_step * i
+            x = 0.5 + 0.4 * (1 + random.uniform(-0.05, 0.05)) * math.cos(angle)
+            y = 0.5 + 0.4 * (1 + random.uniform(-0.05, 0.05)) * math.sin(angle)
+            self.graph.add_node(i)
+            self.positions[i] = (x, y)
+            self.node_types[i] = random.choice(["exc", "inh", "reg"])
+            self.node_activity[i] = 0.2
+        for i in range(node_count):
+            for j in range(node_count):
+                if i != j and random.random() < 0.2:
+                    self.graph.add_edge(i, j, weight=random.uniform(0.5, 1.5))
+=======
     def send(self, box: DataBox) -> None:
         self.dst._next_inbox.append((box, self))
+>>>>>>> Stashed changes
 
 
 @dataclass(eq=False)
@@ -952,6 +973,52 @@ def export_logs_to_csv(
                 ]
             )
 
+<<<<<<< Updated upstream
+    def tick(self, dt: float) -> None:
+        speed = 0.6
+        new_boxes: List[DataBox] = []
+        for box in self.data_boxes:
+            box.progress += dt * speed
+            if box.progress >= 1.0:
+                _, dst = box.edge
+                self.node_activity[dst] = min(1.5, self.node_activity[dst] + box.k * 0.2)
+                for nxt in self.graph.successors(dst):
+                    new_boxes.append(
+                        DataBox(edge=(dst, nxt), progress=0.0, k=box.k * 0.9, emotion=box.emotion)
+                    )
+            else:
+                new_boxes.append(box)
+        for node in self.node_activity:
+            self.node_activity[node] *= 0.98
+        self.data_boxes = new_boxes
+
+
+class SNNWorker(QtCore.QThread):
+    def __init__(self, engine: SNNEngine, parent: Optional[QtCore.QObject] = None) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.running = True
+        self.tick_interval = 1.0 / 120.0
+
+    def run(self) -> None:
+        last = time.perf_counter()
+        accumulator = 0.0
+        while self.running:
+            now = time.perf_counter()
+            dt = now - last
+            last = now
+            accumulator += dt
+            while accumulator >= self.tick_interval:
+                self.engine.tick(self.tick_interval)
+                accumulator -= self.tick_interval
+            if accumulator < self.tick_interval:
+                self.msleep(1)
+
+    def stop(self) -> None:
+        self.running = False
+
+=======
+>>>>>>> Stashed changes
 
 # ============================================================
 # (D) Live Visualization Widget (Qt 내 임베드)
@@ -966,6 +1033,58 @@ class LiveVisualization(QtWidgets.QWidget):
         self.canvas = FigureCanvasQTAgg(self.figure)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.canvas)
+<<<<<<< Updated upstream
+        self.axes = self.figure.add_subplot(111)
+        self.axes.set_axis_off()
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.render)
+        self.timer.start()
+
+    def render(self) -> None:
+        self.axes.clear()
+        self.axes.set_axis_off()
+        nodes = list(self.engine.graph.nodes)
+        pos = self.engine.positions
+        node_colors = []
+        node_sizes = []
+        for node in nodes:
+            kind = self.engine.node_types[node]
+            if kind == "exc":
+                node_colors.append("#ff6b6b")
+            elif kind == "inh":
+                node_colors.append("#4dabf7")
+            else:
+                node_colors.append("#ffd43b")
+            node_sizes.append(300 + self.engine.node_activity[node] * 300)
+        nx.draw_networkx_nodes(
+            self.engine.graph,
+            pos,
+            node_color=node_colors,
+            node_size=node_sizes,
+            ax=self.axes,
+        )
+        edge_colors = []
+        for u, v in self.engine.graph.edges:
+            weight = self.engine.graph[u][v]["weight"]
+            intensity = max(0.2, min(1.0, weight / 1.5))
+            edge_colors.append((0.2, 0.2, 0.2, intensity))
+        nx.draw_networkx_edges(
+            self.engine.graph,
+            pos,
+            edge_color=edge_colors,
+            arrows=False,
+            ax=self.axes,
+        )
+        for box in self.engine.data_boxes:
+            start = pos[box.edge[0]]
+            end = pos[box.edge[1]]
+            x = start[0] + (end[0] - start[0]) * box.progress
+            y = start[1] + (end[1] - start[1]) * box.progress
+            color = emotion_color(box.emotion)
+            size = 30 + box.k * 40
+            self.axes.scatter([x], [y], s=size, c=[color], alpha=0.9)
+=======
 
         self.ax = self.figure.add_subplot(111)
         self.ax.axis("off")
@@ -1133,6 +1252,7 @@ class LiveVisualization(QtWidgets.QWidget):
         self._render_edges()
         self._render_nodes()
         self._render_packets()
+>>>>>>> Stashed changes
         self.canvas.draw_idle()
 
 
