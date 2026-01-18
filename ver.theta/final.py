@@ -31,7 +31,7 @@ Vec4 = Tuple[float, float, float, float]
 class LLMClient:
     def __init__(self) -> None:
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.model = os.getenv("OLLAMA_MODEL", "llama3")
+        self.model = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
 
     def _post(self, prompt: str) -> str:
         response = requests.post(
