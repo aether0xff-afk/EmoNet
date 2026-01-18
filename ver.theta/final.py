@@ -243,7 +243,6 @@ class Edge:
     dst: "Neuron"
     W: float
 
-<<<<<<< Updated upstream
     def _init_graph(self, node_count: int) -> None:
         self.graph.clear()
         self.positions.clear()
@@ -262,10 +261,6 @@ class Edge:
             for j in range(node_count):
                 if i != j and random.random() < 0.2:
                     self.graph.add_edge(i, j, weight=random.uniform(0.5, 1.5))
-=======
-    def send(self, box: DataBox) -> None:
-        self.dst._next_inbox.append((box, self))
->>>>>>> Stashed changes
 
 
 @dataclass(eq=False)
@@ -973,7 +968,6 @@ def export_logs_to_csv(
                 ]
             )
 
-<<<<<<< Updated upstream
     def tick(self, dt: float) -> None:
         speed = 0.6
         new_boxes: List[DataBox] = []
@@ -1017,8 +1011,6 @@ class SNNWorker(QtCore.QThread):
     def stop(self) -> None:
         self.running = False
 
-=======
->>>>>>> Stashed changes
 
 # ============================================================
 # (D) Live Visualization Widget (Qt 내 임베드)
@@ -1033,7 +1025,6 @@ class LiveVisualization(QtWidgets.QWidget):
         self.canvas = FigureCanvasQTAgg(self.figure)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.canvas)
-<<<<<<< Updated upstream
         self.axes = self.figure.add_subplot(111)
         self.axes.set_axis_off()
         self.timer = QtCore.QTimer(self)
@@ -1084,175 +1075,6 @@ class LiveVisualization(QtWidgets.QWidget):
             color = emotion_color(box.emotion)
             size = 30 + box.k * 40
             self.axes.scatter([x], [y], s=size, c=[color], alpha=0.9)
-=======
-
-        self.ax = self.figure.add_subplot(111)
-        self.ax.axis("off")
-
-        # 축 고정(원 코드: autoscale 방지)
-        xs_all = [controller.pos[name][0] for name in controller.pos.keys()]
-        ys_all = [controller.pos[name][1] for name in controller.pos.keys()]
-        xmin, xmax = min(xs_all), max(xs_all)
-        ymin, ymax = min(ys_all), max(ys_all)
-        pad = 0.12 * max(xmax - xmin, ymax - ymin, 1e-6)
-        self.ax.set_xlim(xmin - pad, xmax + pad)
-        self.ax.set_ylim(ymin - pad, ymax + pad)
-        self.ax.set_autoscale_on(False)
-
-        self.edge_patches: List[FancyArrowPatch] = []
-
-        self.node_fill_scat = self.ax.scatter([], [], s=[], alpha=1.0, zorder=3)
-        self.node_ring_scat = self.ax.scatter([], [], s=[], alpha=1.0, zorder=4)
-        self.packet_scat = self.ax.scatter([], [], s=[], alpha=0.95, zorder=5)
-
-        self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(16)
-        self._timer.timeout.connect(self.render)
-        self._timer.start()
-
-    def _clear_edges(self) -> None:
-        for p in self.edge_patches:
-            try:
-                p.remove()
-            except Exception:
-                pass
-        self.edge_patches = []
-
-    def _render_edges(self) -> None:
-        self._clear_edges()
-        for (u, v), age in self.ctrl.active_edge_age.items():
-            if u not in self.ctrl.pos or v not in self.ctrl.pos:
-                continue
-            info = self.ctrl.active_edge_info.get((u, v), {})
-            life = max(0.0, 1.0 - age / (self.ctrl.trail_ticks + 1e-9))
-
-            label = int(info.get("label", 1))
-            col = EMO_COL.get(label, (0.8, 0.8, 0.8))
-            K = float(info.get("K", 0.5))
-            k_norm = min(1.0, max(0.0, K / 2.0))
-
-            lw = 0.3 + 3.0 * life * (0.4 + 0.6 * k_norm)
-            alpha = 0.06 + 0.90 * life
-
-            x1, y1 = self.ctrl.pos[u]
-            x2, y2 = self.ctrl.pos[v]
-            patch = FancyArrowPatch(
-                (x1, y1),
-                (x2, y2),
-                arrowstyle="-|>",
-                mutation_scale=10 + 10 * life,
-                linewidth=lw,
-                color=col,
-                alpha=alpha,
-                zorder=2,
-            )
-            self.ax.add_patch(patch)
-            self.edge_patches.append(patch)
-
-    def _render_nodes(self) -> None:
-        # 누적 fill
-        vals = list(self.ctrl.node_cum_ema.values())
-        vmax = max(vals) if vals else 1.0
-        vmax = max(vmax, 1e-9)
-
-        xs_f, ys_f, s_f, c_f = [], [], [], []
-        for n in self.net.neurons:
-            name = n.name
-            if name not in self.ctrl.pos:
-                continue
-            v = float(self.ctrl.node_cum_ema.get(name, 0.0))
-            v_norm = math.log1p(v) / math.log1p(vmax)
-            if v_norm < 0.02:
-                continue
-            x, y = self.ctrl.pos[name]
-            xs_f.append(x)
-            ys_f.append(y)
-            s_f.append(12 + 240 * v_norm)
-            base = KIND_COL.get(n.kind, (0.8, 0.8, 0.8))
-            c_f.append((base[0], base[1], base[2], 0.10 + 0.65 * v_norm))
-
-        if xs_f:
-            self.node_fill_scat.set_offsets(np.column_stack([xs_f, ys_f]))
-            self.node_fill_scat.set_sizes(s_f)
-            self.node_fill_scat.set_facecolors(c_f)
-            self.node_fill_scat.set_edgecolors([(0, 0, 0, 0.10) for _ in c_f])
-            self.node_fill_scat.set_linewidths(0.4)
-        else:
-            self.node_fill_scat.set_offsets(np.zeros((0, 2)))
-            self.node_fill_scat.set_sizes([])
-            self.node_fill_scat.set_facecolors([])
-
-        # 최근 ring
-        xs_r, ys_r, s_r, ec_r, lw_r = [], [], [], [], []
-        for name, age in self.ctrl.active_node_age.items():
-            if name not in self.ctrl.pos:
-                continue
-            life = max(0.0, 1.0 - age / (self.ctrl.trail_ticks + 1e-9))
-            x, y = self.ctrl.pos[name]
-            xs_r.append(x)
-            ys_r.append(y)
-            s_r.append(70 + 280 * life)
-
-            emo_sum = self.ctrl.node_recent_emo_sum.get(name, [0.0, 0.0, 0.0, 0.0])
-            label = int(np.argmax(emo_sum)) if sum(emo_sum) > 1e-9 else 1
-            col = EMO_COL.get(label, (1, 1, 1))
-            ec_r.append((col[0], col[1], col[2], 0.15 + 0.85 * life))
-            lw_r.append(0.8 + 2.2 * life)
-
-        if xs_r:
-            self.node_ring_scat.set_offsets(np.column_stack([xs_r, ys_r]))
-            self.node_ring_scat.set_sizes(s_r)
-            self.node_ring_scat.set_facecolors([(0, 0, 0, 0) for _ in xs_r])
-            self.node_ring_scat.set_edgecolors(ec_r)
-            self.node_ring_scat.set_linewidths(lw_r)
-        else:
-            self.node_ring_scat.set_offsets(np.zeros((0, 2)))
-            self.node_ring_scat.set_sizes([])
-            self.node_ring_scat.set_facecolors([])
-            self.node_ring_scat.set_edgecolors([])
-
-    def _render_packets(self) -> None:
-        xs, ys, ss, cols = [], [], [], []
-        for p in self.ctrl.packets:
-            u, v, t = p["src"], p["dst"], p["t"]
-            if u not in self.ctrl.pos or v not in self.ctrl.pos:
-                continue
-            x1, y1 = self.ctrl.pos[u]
-            x2, y2 = self.ctrl.pos[v]
-            x = x1 * (1 - t) + x2 * t
-            y = y1 * (1 - t) + y2 * t
-            xs.append(x)
-            ys.append(y)
-
-            K = float(p["K"])
-            k_norm = min(1.0, max(0.0, K / 2.0))
-            ss.append(10 + 95 * k_norm)
-
-            label = int(p["label"])
-            col = EMO_COL.get(label, (1, 1, 1))
-            cols.append((col[0], col[1], col[2], 0.9))
-
-        if xs:
-            self.packet_scat.set_offsets(np.column_stack([xs, ys]))
-            self.packet_scat.set_sizes(ss)
-            self.packet_scat.set_facecolors(cols)
-            self.packet_scat.set_edgecolors([(0, 0, 0, 0.15) for _ in cols])
-            self.packet_scat.set_linewidths(0.3)
-        else:
-            self.packet_scat.set_offsets(np.zeros((0, 2)))
-            self.packet_scat.set_sizes([])
-            self.packet_scat.set_facecolors([])
-
-    def render(self) -> None:
-        # 시뮬 진행 상태도 title에 유지(원 코드 느낌)
-        self.ax.set_title(
-            f"LIVE FLOW (Qt time-based) | tick={self.ctrl.tick_i}/{self.ctrl.max_ticks} | "
-            f"ticks/sec={self.ctrl.sim_ticks_per_sec} | packets={len(self.ctrl.packets)} | arrived={self.net.arrived}"
-        )
-        self._render_edges()
-        self._render_nodes()
-        self._render_packets()
->>>>>>> Stashed changes
         self.canvas.draw_idle()
 
 
