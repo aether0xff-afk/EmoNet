@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import matplotlib
+import numpy as np
 import networkx as nx
 import requests
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -292,7 +293,10 @@ class LiveVisualization(QtWidgets.QWidget):
             packet_offsets.append((x, y))
             packet_sizes.append(size)
             packet_colors.append(color)
-        self.packet_scat.set_offsets(packet_offsets)
+        if packet_offsets:
+            self.packet_scat.set_offsets(packet_offsets)
+        else:
+            self.packet_scat.set_offsets(np.empty((0, 2)))
         self.packet_scat.set_sizes(packet_sizes)
         if packet_colors:
             self.packet_scat.set_facecolor(packet_colors)
