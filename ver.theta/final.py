@@ -268,6 +268,7 @@ class ChatWindow(QtWidgets.QMainWindow):
         self.snn_worker = SNNWorker(self.snn)
         self.snn_worker.start()
         self.current_worker: Optional[LLMWorker] = None
+        self.thinking_block: Optional[int] = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -319,8 +320,7 @@ class ChatWindow(QtWidgets.QMainWindow):
             return
         self.input_box.clear()
         self.append_chat("User", message)
-        self.append_chat("System", "… 생각 중")
-        self.snn.inject(intensity=1.0)
+        self.append_thinking()
         self.current_worker = LLMWorker(self.llm_client, message)
         self.current_worker.emotion_ready.connect(self.on_emotion_ready)
         self.current_worker.reply_ready.connect(self.on_reply_ready)
@@ -334,12 +334,16 @@ class ChatWindow(QtWidgets.QMainWindow):
             slider.setValue(int(value * 100))
             slider.blockSignals(False)
         self.snn.set_emotion(emotion)
+        self.snn.inject(intensity=1.0)
+        self.clear_thinking()
 
     def on_reply_ready(self, reply: str) -> None:
+        self.clear_thinking()
         self.append_chat("Neuro", reply)
         self.current_worker = None
 
     def on_llm_error(self, message: str) -> None:
+        self.clear_thinking()
         self.append_chat("System", f"LLM 오류: {message}")
         self.current_worker = None
 
@@ -349,6 +353,21 @@ class ChatWindow(QtWidgets.QMainWindow):
 
     def append_chat(self, sender: str, message: str) -> None:
         self.chat_log.append(f"<b>{sender}:</b> {message}")
+
+    def append_thinking(self) -> None:
+        self.append_chat("System", "… 생각 중")
+        self.thinking_block = self.chat_log.document().blockCount() - 1
+
+    def clear_thinking(self) -> None:
+        if self.thinking_block is None:
+            return
+        block = self.chat_log.document().findBlockByNumber(self.thinking_block)
+        if block.isValid():
+            cursor = QtGui.QTextCursor(block)
+            cursor.select(QtGui.QTextCursor.BlockUnderCursor)
+            cursor.removeSelectedText()
+            cursor.deleteChar()
+        self.thinking_block = None
 
 
 # ============================================================
