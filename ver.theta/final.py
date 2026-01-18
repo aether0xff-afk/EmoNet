@@ -133,9 +133,13 @@ class SNNEngine:
             self.positions[i] = (x, y)
             self.node_types[i] = random.choice(["exc", "inh", "reg"])
             self.node_activity[i] = 0.2
+        max_edges = max(1, int(node_count * 0.2))
         for i in range(node_count):
-            for j in range(node_count):
-                if i != j and random.random() < 0.2:
+            candidates = [j for j in range(node_count) if j != i]
+            random.shuffle(candidates)
+            edge_count = random.randint(1, max_edges)
+            for j in candidates[:edge_count]:
+                if random.random() < 0.7:
                     self.graph.add_edge(i, j, weight=random.uniform(0.5, 1.5))
 
     def set_emotion(self, emotion: Vec4) -> None:
@@ -156,10 +160,6 @@ class SNNEngine:
             if box.progress >= 1.0:
                 _, dst = box.edge
                 self.node_activity[dst] = min(1.5, self.node_activity[dst] + box.k * 0.2)
-                for nxt in self.graph.successors(dst):
-                    new_boxes.append(
-                        DataBox(edge=(dst, nxt), progress=0.0, k=box.k * 0.9, emotion=box.emotion)
-                    )
             else:
                 new_boxes.append(box)
         for node in self.node_activity:
