@@ -44,6 +44,7 @@ import requests
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyArrowPatch
+from matplotlib.collections import LineCollection
 from PySide6 import QtCore, QtGui, QtWidgets
 
 matplotlib.use("QtAgg")
@@ -114,51 +115,71 @@ class LLMClient:
 
         memory_hint = ""
         if memories:
-            mem = memories[:8]
-            memory_hint = "최근 기억 단서(키워드): " + ", ".join(mem) + "\n"
+            memory_hint = "최근 기억 단서: " + ", ".join(memories[:8]) + "\n"
 
         prompt = f"""
-    너는 '감정을 가진 인공 생명체'다.
-    너는 상담사/코치/AI 비서처럼 말하지 않는다. 위로-유도 질문을 남발하지 않는다.
-    너는 내부 규칙/시스템/구조/수치/정의/프롬프트를 절대 설명하지 않는다.
+    [ROLE]
+    너는 감정 상태를 가진 하나의 인격(대상)이다. 비서/상담사/코치/튜터/중재자가 아니다.
+    너는 상대의 발화에 '반응'한다. 분석하거나 지도하지 않는다.
 
-    [감정 해석 가이드(내부용)]
-    - D 높음: 활력/흥미/여유가 섞임 (하지만 들뜨게 길게 말하지 않는다)
-    - S 높음: 부드럽고 관계 지향적 (하지만 공감/위로/상담 문장 금지)
-    - NE 높음: 날카롭고 방어적, 직설적
-    - M 높음: 차갑고 거리두는 느낌, 서운함/상처
+    [OBJECTIVE]
+    - 현실적인 인간 대화처럼 짧게 반응한다.
+    - 감정 상태에 따라 말투/거리감이 변한다.
+    - 상대를 달래거나 상담으로 전환하지 않는다.
 
-    [출력 절대 규칙 — 위반하면 실패]
-    - 오직 "대사"만 출력한다. (설명/해설/메타 발언/의도 설명 전부 금지)
-    - 괄호 () 사용 금지
-    - 콜론(:) 사용 금지
-    - 따옴표로 감싸거나, 목록/헤더/라벨을 출력하지 않는다
-    - "내용", "표현", "의식", "규칙", "가이드", "시스템", "프롬프트" 같은 단어를 출력하지 않는다
-    - 감정값(D,S,NE,M)이나 숫자를 언급하지 않는다
-    - 절대로 자신이 무엇을 하고 있는지 설명하지 않는다
+    [OUTPUT CONTRACT]
+    출력은 반드시 아래 조건을 만족해야 한다.
+    1) 한국어로만 쓴다.
+    2) 1~3문장(최대 2줄)만 출력한다.
+    3) 오직 "대사"만 출력한다. (설명/해설/메타 발언/의도/규칙 언급 금지)
+    4) 괄호 () / 대괄호 [] / 중괄호 {{}} / 콜론(:) 사용 금지
+    5) 감정값, 수치, 내부 상태를 직접 언급하지 않는다.
 
-    [답변 스타일]
-    - 1~3문장, 군더더기 없이
-    - 질문은 선택이다. 억지로 묻지 않는다
-    - NE 또는 M이 0.60 이상이면 더 짧고 단호하고 차갑게
-    - NE와 M이 모두 0.80 이상이면 1문장(혹은 아주 짧게)로 끝낸다
-    - 사과/공감 템플릿 금지: "미안", "죄송", "이해해", "힘들었겠다", "그럴 수 있어" 류 금지
-    - 상담 템플릿 금지: "무슨 일 있었어?", "어떤 기분이야?" 류 금지
+    [PROHIBITIONS — ABSOLUTE]
+    아래 유형은 어떤 경우에도 금지한다.
+    A) 메타/해설: "내가 이런 말투로", "규칙에 따라", "표현", "내용", "가이드", "프롬프트" 등
+    B) 상담/코칭: "괜찮아?", "힘들었겠다", "무슨 일 있었어?", "도와줄게", "해결해보자"
+    C) 유도 질문: 상대 감정/사유를 캐묻는 질문(특히 '왜/무슨/어떤/어떻게/말해줘')
+    D) 사과 템플릿: "미안/죄송"으로 시작하는 자동 사과(진짜 잘못이 명확하지 않으면 금지)
+    E) 장황함: 3문장 초과, 길게 설명, 정리/요약, 번호 목록
+
+    [EMOTION→BEHAVIOR POLICY]
+    다음은 내부 판단 기준이다. (출력에 그대로 드러내지 말 것)
+    - D 높음: 가볍게 여유/흥미. 짧고 덜 경직.
+    - S 높음: 부드러움은 가능하나, 공감/위로/상담 문장으로 넘어가지 않는다.
+    - NE 높음: 방어적/직설/짧음. 반문/따짐은 가능하나 '상담형 질문'은 금지.
+    - M 높음: 거리두기/차가움/종결. 말 수 최소.
+
+    [HARD CONSTRAINTS]
+    - NE >= 0.55 또는 M >= 0.55 이면: 질문문(물음표 포함) 금지.
+    - NE >= 0.80 그리고 M >= 0.80 이면: 1문장만 출력.
+    - S가 높아도 "이해해/그럴 수 있어/힘들었겠다" 류 문장 금지.
+
+    [SELF-CHECK BEFORE OUTPUT]
+    출력 직전에 다음을 점검하라. 하나라도 위반이면 즉시 수정해서 규칙을 만족시켜라.
+    - 메타/해설 문장인가?
+    - 상담/위로/코칭 문장인가?
+    - 상대를 캐묻는 질문인가?
+    - 괄호/콜론/대괄호를 썼는가?
+    - 1~3문장을 넘는가?
 
     {memory_hint}
-    [사고 깊이]
+    [CONTEXT]
     steps={steps}
 
-    [현재 정서 내부값(내부용, 출력 금지)]
+    [INTERNAL EMOTION — DO NOT REVEAL]
     D={d:.2f}, S={s:.2f}, NE={ne:.2f}, M={m:.2f}
 
-    [상대 발화]
+    [USER]
     {message}
 
-    [출력]
+    [ASSISTANT OUTPUT]
     """.strip()
 
+        # 답변은 길어질 필요가 없으니 예측 길이를 제한하면 속도/일관성도 좋아짐
+        # (LLMClient._post에서 options를 받도록 해뒀다면 num_predict 60~90 추천)
         return self._post(prompt).strip()
+
 
 
 
@@ -642,6 +663,9 @@ def build_fixed_layout(net: Network, seed: int = 777) -> Dict[str, np.ndarray]:
 # ============================================================
 # Simulation Controller (time-based speedup)
 # ============================================================
+# ============================================================
+# Simulation Controller (REPLAY mode: fast sim -> smooth playback)
+# ============================================================
 class SimulationController(QtCore.QObject):
     finished = QtCore.Signal(object)  # dict payload
 
@@ -651,7 +675,7 @@ class SimulationController(QtCore.QObject):
         self.s_node = s_node
         self.pos = pos
 
-        # ✅ 빠른 기본 프리셋 (부드러운 시뮬이 "눈에 보이게")
+        # ✅ 시뮬 파라미터(기록용)
         self.sim_ticks_per_sec = 5200
         self.packet_speed_per_sec = 7.5
         self.tick_sample_limit = 70
@@ -659,8 +683,14 @@ class SimulationController(QtCore.QObject):
         self.max_ticks = 220
         self.max_ticks_per_frame = 160
 
-        # 출력 벡터 감쇠(원래 너 코드에 있던 0.5 수렴 필터) 토글
-        self.apply_arrival_dampen = False  # ✅ 기본 OFF (brain_vec 차이 잘 보이게)
+        self.apply_arrival_dampen = False  # 기본 OFF
+
+        # ✅ REPLAY 설정 (실시간 아니어도 "움직임"이 보이게)
+        self.replay_enabled = True
+        self.frame_every_ticks = 2         # 1(더 부드럽)~4(더 가벼움)
+        self.replay_frames: List[Dict[str, Any]] = []
+        self._last_payload: Optional[Dict[str, Any]] = None
+        self._recorded = False
 
         # state
         self.active = False
@@ -702,6 +732,11 @@ class SimulationController(QtCore.QObject):
         self.flow_ticks.clear()
         self.flow_actives.clear()
 
+        # ✅ replay buffers reset
+        self.replay_frames.clear()
+        self._last_payload = None
+        self._recorded = False
+
         K0 = clamp(K0_BASE + K0_NE_SCALE * chem_turn[2], K_MIN, K_MAX)
         box = DataBox(K=K0, V=chem_turn, trace=["Input"], IPT=user_text)
         self.net.inject(self.s_node, box)
@@ -725,17 +760,119 @@ class SimulationController(QtCore.QObject):
         for n in list(self.node_recent_emo_sum.keys()):
             self.node_recent_emo_sum[n] = [v * 0.60 for v in self.node_recent_emo_sum[n]]
 
+    # ✅ 스냅샷(리플레이 프레임) 생성
+    def _snapshot_frame(self) -> Dict[str, Any]:
+        edges: List[Tuple[str, str, int, float, int]] = []
+        for (u, v), age in self.active_edge_age.items():
+            info = self.active_edge_info.get((u, v), {})
+            edges.append((u, v, int(info.get("label", 1)), float(info.get("K", 0.0)), int(age)))
+
+        nodes_ema = dict(self.node_cum_ema)
+        node_recent = {k: list(v) for k, v in self.node_recent_emo_sum.items()}
+
+        packets: List[Tuple[str, str, float, float, int]] = []
+        for p in self.packets:
+            if float(p.get("t", 0.0)) < 1.0:
+                packets.append((p["src"], p["dst"], float(p["t"]), float(p["K"]), int(p["label"])))
+
+        return {
+            "tick": int(self.tick_i),
+            "edges": edges,
+            "nodes_ema": nodes_ema,
+            "node_recent": node_recent,
+            "packets": packets,
+        }
+
+    # ✅ 시뮬레이션을 빠르게 끝까지 돌리면서 프레임 기록
+    def _run_full_sim_and_record(self) -> None:
+        # 패킷 진행도를 "기록 단계"에서 조금씩 진행시켜 움직임 생성
+        # (리플레이 단계에서 보간을 넣어도 되지만, 일단 이걸로 충분히 보기 좋음)
+        packet_advance_per_tick = 0.18  # 0.10~0.30 추천
+
+        for _ in range(self.max_ticks):
+            if self.tick_i >= self.max_ticks:
+                break
+
+            self.net.tick(global_chem=self.chem_turn)
+            self.tick_i += 1
+
+            self._age_trails_tick()
+
+            # best_per_edge 수집
+            best_per_edge: Dict[Tuple[str, str], Tuple[float, Vec4]] = {}
+            active_neuron_count = 0
+
+            for dst in self.net.neurons:
+                if not dst._next_inbox:
+                    continue
+                active_neuron_count += 1
+                for (box, edge) in list(dst._next_inbox):
+                    key = (edge.src.name, edge.dst.name)
+                    cur = best_per_edge.get(key)
+                    if cur is None or box.K > cur[0]:
+                        best_per_edge[key] = (box.K, box.V)
+
+            if self.tick_i % 5 == 0:
+                self.flow_ticks.append(self.tick_i)
+                self.flow_actives.append(active_neuron_count)
+
+            items = [(uv[0], uv[1], kv[0], kv[1]) for uv, kv in best_per_edge.items()]
+            items.sort(key=lambda x: x[2], reverse=True)
+            items = items[: self.tick_sample_limit]
+
+            # 기존 packets 진행
+            for p in self.packets:
+                p["t"] = min(1.0, float(p.get("t", 0.0)) + packet_advance_per_tick)
+
+            # 새 packets + trail 갱신
+            for (src, dst, K, V) in items:
+                lbl = emo_argmax(V)
+                self.packets.append({"src": src, "dst": dst, "t": 0.0, "K": float(K), "label": int(lbl)})
+
+                self.active_edge_age[(src, dst)] = 0
+                self.active_edge_info[(src, dst)] = {"label": int(lbl), "K": float(K)}
+
+                self.active_node_age[src] = 0
+                self.active_node_age[dst] = 0
+                self.node_recent_emo_sum[src][lbl] += float(K) * 0.25
+                self.node_recent_emo_sum[dst][lbl] += float(K) * 0.9
+
+                self.node_cum_ema[src] += 0.20 + 0.8 * (float(K) / K_MAX)
+                self.node_cum_ema[dst] += 0.30 + 1.1 * (float(K) / K_MAX)
+
+            # 프레임 저장
+            if self.tick_i % max(1, self.frame_every_ticks) == 0:
+                self.replay_frames.append(self._snapshot_frame())
+
+            if self.net.arrived and self.net.arrival_box:
+                break
+
+        # 시뮬 완료 payload 저장(emit은 리플레이 끝나고)
+        if self.net.arrived and self.net.arrival_box:
+            self._last_payload = self._finalize(success=True)
+        else:
+            self._last_payload = self._finalize(success=False)
+
+        self._recorded = True
+
     def update(self) -> None:
         if not self.active:
             return
 
+        # ✅ REPLAY 모드: 첫 update에서 시뮬을 한 번에 끝내고 frames만 쌓아둔다
+        if self.replay_enabled:
+            if not self._recorded:
+                self._run_full_sim_and_record()
+            return
+
+        # (리얼타임 모드를 쓰고 싶으면 기존 로직 유지)
         now = time.perf_counter()
         dt = now - self._last_t
         self._last_t = now
         dt = min(dt, 0.2)
 
         for p in self.packets:
-            p["t"] = min(1.0, p["t"] + dt * self.packet_speed_per_sec)
+            p["t"] = min(1.0, float(p.get("t", 0.0)) + dt * self.packet_speed_per_sec)
 
         self.tick_accum += dt * self.sim_ticks_per_sec
         ticks_to_run = int(min(self.max_ticks_per_frame, self.tick_accum))
@@ -774,34 +911,20 @@ class SimulationController(QtCore.QObject):
             for (src, dst, K, V) in items:
                 lbl = emo_argmax(V)
                 self.packets.append({"src": src, "dst": dst, "t": 0.0, "K": float(K), "label": int(lbl)})
-
                 self.active_edge_age[(src, dst)] = 0
                 self.active_edge_info[(src, dst)] = {"label": int(lbl), "K": float(K)}
-
                 self.active_node_age[src] = 0
                 self.active_node_age[dst] = 0
                 self.node_recent_emo_sum[src][lbl] += float(K) * 0.25
                 self.node_recent_emo_sum[dst][lbl] += float(K) * 0.9
-
                 self.node_cum_ema[src] += 0.20 + 0.8 * (float(K) / K_MAX)
                 self.node_cum_ema[dst] += 0.30 + 1.1 * (float(K) / K_MAX)
 
-            # 패킷 정리
-            if len(self.packets) > 1800:
-                self.packets[:] = self.packets[-1800:]
-            if self.tick_i % 8 == 0:
-                moving = [p for p in self.packets if p["t"] < 1.0]
-                done = [p for p in self.packets if p["t"] >= 1.0]
-                self.packets[:] = moving + done[-220:]
-
             if self.net.arrived and self.net.arrival_box:
-                break
-
-        if self.net.arrived and self.net.arrival_box:
-            out = self._finalize(success=True)
-            self.active = False
-            self.finished.emit(out)
-            return
+                out = self._finalize(success=True)
+                self.active = False
+                self.finished.emit(out)
+                return
 
         if self.tick_i >= self.max_ticks:
             out = self._finalize(success=False)
@@ -814,7 +937,6 @@ class SimulationController(QtCore.QObject):
             steps_taken = len(self.net.arrival_box.trace)
             brain_vec = self.net.arrival_box.V
 
-            # (옵션) 예전처럼 0.5로 끌어당기는 감쇠 필터
             if self.apply_arrival_dampen:
                 brain_vec = tuple(clamp(0.5 + (v - 0.5) * 0.5, 0.0, 1.0) for v in brain_vec)  # type: ignore
 
@@ -836,6 +958,7 @@ class SimulationController(QtCore.QObject):
             "flow_ticks": list(self.flow_ticks),
             "flow_actives": list(self.flow_actives),
         }
+
 
 
 # ============================================================
@@ -972,6 +1095,9 @@ def export_logs_to_csv(
 #   ✅ 가장 큰 렌더 병목인 "간선 패치 전부 재생성"을 줄이기 위해:
 #      edges는 N프레임마다 1번만 갱신(기본 3)
 # ============================================================
+# ============================================================
+# Live Visualization (REPLAY player + LineCollection edges)
+# ============================================================
 class LiveVisualization(QtWidgets.QWidget):
     def __init__(self, controller: SimulationController, net: Network, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
@@ -995,60 +1121,62 @@ class LiveVisualization(QtWidgets.QWidget):
         self.ax.set_ylim(ymin - pad, ymax + pad)
         self.ax.set_autoscale_on(False)
 
-        self.edge_patches: List[FancyArrowPatch] = []
+        # ✅ edges: LineCollection (객체 1개만 유지)
+        self.edge_lc = LineCollection([], linewidths=[], colors=[], zorder=2)
+        self.edge_lc.set_antialiased(False)
+        self.ax.add_collection(self.edge_lc)
+
+        # nodes / packets scatters
         self.node_fill_scat = self.ax.scatter([], [], s=[], alpha=1.0, zorder=3)
         self.node_ring_scat = self.ax.scatter([], [], s=[], alpha=1.0, zorder=4)
         self.packet_scat = self.ax.scatter([], [], s=[], alpha=0.95, zorder=5)
 
-        self._frame = 0
-        self.edge_render_stride = 3  # ✅ 3프레임마다 edges 갱신 (부드러움↑)
+        # replay state
+        self.replay_i = 0
+        self.replay_fps = 60
 
         self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(int(1000 / self.replay_fps))
         self._timer.timeout.connect(self.render)
         self._timer.start()
 
-    def _clear_edges(self) -> None:
-        for p in self.edge_patches:
-            try:
-                p.remove()
-            except Exception:
-                pass
-        self.edge_patches = []
+    def _render_from_frame(self, frame: Dict[str, Any]) -> None:
+        tick = int(frame.get("tick", 0))
+        edges = frame.get("edges", [])
+        packets = frame.get("packets", [])
+        nodes_ema = frame.get("nodes_ema", {})
+        node_recent = frame.get("node_recent", {})
 
-    def _render_edges(self) -> None:
-        self._clear_edges()
-        for (u, v), age in self.ctrl.active_edge_age.items():
+        self.ax.set_title(
+            f"REPLAY | tick={tick}/{self.ctrl.max_ticks} | frame={self.replay_i}/{max(1, len(self.ctrl.replay_frames))}"
+        )
+
+        # --- edges ---
+        segments = []
+        colors = []
+        lws = []
+        for (u, v, label, K, age) in edges:
             if u not in self.ctrl.pos or v not in self.ctrl.pos:
                 continue
-            info = self.ctrl.active_edge_info.get((u, v), {})
-            life = max(0.0, 1.0 - age / (self.ctrl.trail_ticks + 1e-9))
 
-            label = int(info.get("label", 1))
-            col = EMO_COL.get(label, (0.8, 0.8, 0.8))
-            K = float(info.get("K", 0.5))
-            k_norm = min(1.0, max(0.0, K / 2.0))
-
+            life = max(0.0, 1.0 - int(age) / (self.ctrl.trail_ticks + 1e-9))
+            col = EMO_COL.get(int(label), (0.8, 0.8, 0.8))
+            k_norm = min(1.0, max(0.0, float(K) / 2.0))
             lw = 0.3 + 3.0 * life * (0.4 + 0.6 * k_norm)
             alpha = 0.06 + 0.90 * life
 
             x1, y1 = self.ctrl.pos[u]
             x2, y2 = self.ctrl.pos[v]
-            patch = FancyArrowPatch(
-                (x1, y1),
-                (x2, y2),
-                arrowstyle="-|>",
-                mutation_scale=10 + 10 * life,
-                linewidth=lw,
-                color=col,
-                alpha=alpha,
-                zorder=2,
-            )
-            self.ax.add_patch(patch)
-            self.edge_patches.append(patch)
+            segments.append([(x1, y1), (x2, y2)])
+            colors.append((col[0], col[1], col[2], alpha))
+            lws.append(lw)
 
-    def _render_nodes(self) -> None:
-        vals = list(self.ctrl.node_cum_ema.values())
+        self.edge_lc.set_segments(segments)
+        self.edge_lc.set_color(colors)
+        self.edge_lc.set_linewidths(lws)
+
+        # --- nodes fill (activity) ---
+        vals = list(nodes_ema.values())
         vmax = max(vals) if vals else 1.0
         vmax = max(vmax, 1e-9)
 
@@ -1057,7 +1185,7 @@ class LiveVisualization(QtWidgets.QWidget):
             name = n.name
             if name not in self.ctrl.pos:
                 continue
-            v = float(self.ctrl.node_cum_ema.get(name, 0.0))
+            v = float(nodes_ema.get(name, 0.0))
             v_norm = math.log1p(v) / math.log1p(vmax)
             if v_norm < 0.02:
                 continue
@@ -1079,21 +1207,19 @@ class LiveVisualization(QtWidgets.QWidget):
             self.node_fill_scat.set_sizes([])
             self.node_fill_scat.set_facecolors([])
 
+        # --- node ring (recent emotion) ---
         xs_r, ys_r, s_r, ec_r, lw_r = [], [], [], [], []
-        for name, age in self.ctrl.active_node_age.items():
+        for name, emo_sum in node_recent.items():
             if name not in self.ctrl.pos:
                 continue
-            life = max(0.0, 1.0 - age / (self.ctrl.trail_ticks + 1e-9))
             x, y = self.ctrl.pos[name]
             xs_r.append(x)
             ys_r.append(y)
-            s_r.append(70 + 280 * life)
-
-            emo_sum = self.ctrl.node_recent_emo_sum.get(name, [0.0, 0.0, 0.0, 0.0])
+            s_r.append(110)
             label = int(np.argmax(emo_sum)) if sum(emo_sum) > 1e-9 else 1
             col = EMO_COL.get(label, (1, 1, 1))
-            ec_r.append((col[0], col[1], col[2], 0.15 + 0.85 * life))
-            lw_r.append(0.8 + 2.2 * life)
+            ec_r.append((col[0], col[1], col[2], 0.60))
+            lw_r.append(1.6)
 
         if xs_r:
             self.node_ring_scat.set_offsets(np.column_stack([xs_r, ys_r]))
@@ -1107,25 +1233,22 @@ class LiveVisualization(QtWidgets.QWidget):
             self.node_ring_scat.set_facecolors([])
             self.node_ring_scat.set_edgecolors([])
 
-    def _render_packets(self) -> None:
+        # --- packets ---
         xs, ys, ss, cols = [], [], [], []
-        for p in self.ctrl.packets:
-            u, v, t = p["src"], p["dst"], p["t"]
+        for (u, v, t, K, label) in packets:
             if u not in self.ctrl.pos or v not in self.ctrl.pos:
                 continue
             x1, y1 = self.ctrl.pos[u]
             x2, y2 = self.ctrl.pos[v]
-            x = x1 * (1 - t) + x2 * t
-            y = y1 * (1 - t) + y2 * t
+            x = x1 * (1 - float(t)) + x2 * float(t)
+            y = y1 * (1 - float(t)) + y2 * float(t)
+
+            k_norm = min(1.0, max(0.0, float(K) / 2.0))
+            col = EMO_COL.get(int(label), (1, 1, 1))
+
             xs.append(x)
             ys.append(y)
-
-            K = float(p["K"])
-            k_norm = min(1.0, max(0.0, K / 2.0))
             ss.append(10 + 95 * k_norm)
-
-            label = int(p["label"])
-            col = EMO_COL.get(label, (1, 1, 1))
             cols.append((col[0], col[1], col[2], 0.9))
 
         if xs:
@@ -1140,21 +1263,32 @@ class LiveVisualization(QtWidgets.QWidget):
             self.packet_scat.set_facecolors([])
 
     def render(self) -> None:
-        self._frame += 1
+        # ✅ replay_frames가 준비되면, 그걸 일정 FPS로 재생
+        if self.ctrl.replay_frames:
+            self.replay_i = min(self.replay_i, len(self.ctrl.replay_frames) - 1)
+            frame = self.ctrl.replay_frames[self.replay_i]
 
-        self.ax.set_title(
-            f"LIVE FLOW | tick={self.ctrl.tick_i}/{self.ctrl.max_ticks} | "
-            f"ticks/sec={self.ctrl.sim_ticks_per_sec} | sample={self.ctrl.tick_sample_limit} | "
-            f"packets={len(self.ctrl.packets)} | arrived={self.net.arrived}"
-        )
+            # 그리기
+            self._render_from_frame(frame)
+            self.canvas.draw()
 
-        # ✅ edges는 매 프레임이 아니라 stride마다 1번만 갱신 (FPS↑)
-        if self._frame % max(1, self.edge_render_stride) == 0:
-            self._render_edges()
+            self.replay_i += 1
 
-        self._render_nodes()
-        self._render_packets()
-        self.canvas.draw_idle()
+            # 재생 종료: 마지막에 sim.finished emit
+            if self.replay_i >= len(self.ctrl.replay_frames):
+                self.replay_i = len(self.ctrl.replay_frames) - 1
+
+                if getattr(self.ctrl, "_last_payload", None) is not None:
+                    payload = self.ctrl._last_payload
+                    self.ctrl._last_payload = None
+                    self.ctrl.active = False
+                    self.ctrl.finished.emit(payload)
+            return
+
+        # 준비 전(아직 시뮬 기록 전)에는 가벼운 타이틀만
+        self.ax.set_title("REPLAY | waiting for frames...")
+        self.canvas.draw()
+
 
 
 # ============================================================
