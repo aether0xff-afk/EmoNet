@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import matplotlib
+import numpy as np
 import networkx as nx
 import numpy as np
 import requests
@@ -46,7 +47,7 @@ Vec4 = Tuple[float, float, float, float]
 class LLMClient:
     def __init__(self) -> None:
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.model = os.getenv("OLLAMA_MODEL", "llama3")
+        self.model = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
 
     def _post(self, prompt: str) -> str:
         response = requests.post(
@@ -257,9 +258,13 @@ class Edge:
             self.positions[i] = (x, y)
             self.node_types[i] = random.choice(["exc", "inh", "reg"])
             self.node_activity[i] = 0.2
+        max_edges = max(1, int(node_count * 0.2))
         for i in range(node_count):
-            for j in range(node_count):
-                if i != j and random.random() < 0.2:
+            candidates = [j for j in range(node_count) if j != i]
+            random.shuffle(candidates)
+            edge_count = random.randint(1, max_edges)
+            for j in candidates[:edge_count]:
+                if random.random() < 0.7:
                     self.graph.add_edge(i, j, weight=random.uniform(0.5, 1.5))
 
 
@@ -976,10 +981,6 @@ def export_logs_to_csv(
             if box.progress >= 1.0:
                 _, dst = box.edge
                 self.node_activity[dst] = min(1.5, self.node_activity[dst] + box.k * 0.2)
-                for nxt in self.graph.successors(dst):
-                    new_boxes.append(
-                        DataBox(edge=(dst, nxt), progress=0.0, k=box.k * 0.9, emotion=box.emotion)
-                    )
             else:
                 new_boxes.append(box)
         for node in self.node_activity:
@@ -1027,14 +1028,22 @@ class LiveVisualization(QtWidgets.QWidget):
         layout.addWidget(self.canvas)
         self.axes = self.figure.add_subplot(111)
         self.axes.set_axis_off()
+        self.axes.set_xlim(0, 1)
+        self.axes.set_ylim(0, 1)
+        self._bg = None
+        self.node_scat = self._init_nodes()
+        self.edge_lc = self._init_edges()
+        self.packet_scat = self.axes.scatter([], [], s=[], c=[], alpha=0.9)
+        self.canvas.draw()
+        self._bg = self.canvas.copy_from_bbox(self.axes.bbox)
+        self.canvas.mpl_connect("resize_event", self._on_resize)
+        self.canvas.mpl_connect("draw_event", self._on_draw)
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(16)
         self.timer.timeout.connect(self.render)
         self.timer.start()
 
-    def render(self) -> None:
-        self.axes.clear()
-        self.axes.set_axis_off()
+    def _init_nodes(self) -> matplotlib.collections.PathCollection:
         nodes = list(self.engine.graph.nodes)
         pos = self.engine.positions
         node_colors = []
@@ -1048,25 +1057,55 @@ class LiveVisualization(QtWidgets.QWidget):
             else:
                 node_colors.append("#ffd43b")
             node_sizes.append(300 + self.engine.node_activity[node] * 300)
-        nx.draw_networkx_nodes(
+        return nx.draw_networkx_nodes(
             self.engine.graph,
             pos,
             node_color=node_colors,
             node_size=node_sizes,
             ax=self.axes,
         )
+
+    def _init_edges(self) -> matplotlib.collections.LineCollection:
+        pos = self.engine.positions
         edge_colors = []
         for u, v in self.engine.graph.edges:
             weight = self.engine.graph[u][v]["weight"]
             intensity = max(0.2, min(1.0, weight / 1.5))
             edge_colors.append((0.2, 0.2, 0.2, intensity))
-        nx.draw_networkx_edges(
+        return nx.draw_networkx_edges(
             self.engine.graph,
             pos,
             edge_color=edge_colors,
             arrows=False,
             ax=self.axes,
         )
+
+    def _on_resize(self, _event: matplotlib.backend_bases.ResizeEvent) -> None:
+        self._bg = None
+
+    def _on_draw(self, event: matplotlib.backend_bases.DrawEvent) -> None:
+        if event.canvas is self.canvas:
+            self._bg = self.canvas.copy_from_bbox(self.axes.bbox)
+
+    def render(self) -> None:
+        nodes = list(self.engine.graph.nodes)
+        pos = self.engine.positions
+        node_colors = []
+        node_sizes = []
+        for node in nodes:
+            kind = self.engine.node_types[node]
+            if kind == "exc":
+                node_colors.append("#ff6b6b")
+            elif kind == "inh":
+                node_colors.append("#4dabf7")
+            else:
+                node_colors.append("#ffd43b")
+            node_sizes.append(300 + self.engine.node_activity[node] * 300)
+        self.node_scat.set_sizes(node_sizes)
+        self.node_scat.set_facecolor(node_colors)
+        packet_offsets = []
+        packet_sizes = []
+        packet_colors = []
         for box in self.engine.data_boxes:
             start = pos[box.edge[0]]
             end = pos[box.edge[1]]
@@ -1074,8 +1113,24 @@ class LiveVisualization(QtWidgets.QWidget):
             y = start[1] + (end[1] - start[1]) * box.progress
             color = emotion_color(box.emotion)
             size = 30 + box.k * 40
-            self.axes.scatter([x], [y], s=size, c=[color], alpha=0.9)
-        self.canvas.draw_idle()
+            packet_offsets.append((x, y))
+            packet_sizes.append(size)
+            packet_colors.append(color)
+        if packet_offsets:
+            self.packet_scat.set_offsets(packet_offsets)
+        else:
+            self.packet_scat.set_offsets(np.empty((0, 2)))
+        self.packet_scat.set_sizes(packet_sizes)
+        if packet_colors:
+            self.packet_scat.set_facecolor(packet_colors)
+        if self._bg is None:
+            self.canvas.draw()
+            self._bg = self.canvas.copy_from_bbox(self.axes.bbox)
+        self.canvas.restore_region(self._bg)
+        self.axes.draw_artist(self.edge_lc)
+        self.axes.draw_artist(self.node_scat)
+        self.axes.draw_artist(self.packet_scat)
+        self.canvas.blit(self.axes.bbox)
 
 
 # ============================================================
