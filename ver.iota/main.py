@@ -111,12 +111,40 @@ class LLMClient:
 """.strip()
         return self._post(prompt).strip()
 
-    def generate_reply(self, message: str, emotion: Vec4, steps: int, memories: List[str]) -> str:
+    def generate_reply(
+        self,
+        message: str,
+        emotion: Vec4,
+        steps: int,
+        memories: List[str],
+        history: List[Dict[str, Any]],
+    ) -> str:
         d, s, ne, m = emotion
 
         memory_hint = ""
         if memories:
             memory_hint = "최근 기억 단서: " + ", ".join(memories[:8]) + "\n"
+
+        history_hint = ""
+        if history:
+            lines = []
+            for idx, turn in enumerate(history, start=1):
+                user_text = str(turn.get("user", ""))
+                assistant_text = str(turn.get("assistant", ""))
+                brain_vec = turn.get("brain_vec")
+                if brain_vec and len(brain_vec) == 4:
+                    vec = tuple(float(x) for x in brain_vec)
+                    vec_str = f"D={vec[0]:.2f}, S={vec[1]:.2f}, NE={vec[2]:.2f}, M={vec[3]:.2f}"
+                else:
+                    vec_str = "D=0.50, S=0.50, NE=0.50, M=0.50"
+                if not assistant_text:
+                    assistant_text = "(pending)"
+                lines.append(
+                    f"{idx}) User: {user_text}\n"
+                    f"   SNN: {vec_str}\n"
+                    f"   Assistant: {assistant_text}"
+                )
+            history_hint = "전체 대화 히스토리 (모든 턴):\n" + "\n".join(lines) + "\n"
 
         prompt = f"""
     [ROLE]
@@ -165,6 +193,7 @@ class LLMClient:
     - 1~3문장을 넘는가?
 
     {memory_hint}
+    {history_hint}
     [CONTEXT]
     steps={steps}
 
@@ -242,6 +271,7 @@ class LLMReplyWorker(QtCore.QThread):
         emotion: Vec4,
         steps: int,
         memories: List[str],
+        history: List[Dict[str, Any]],
         parent: Optional[QtCore.QObject] = None,
     ) -> None:
         super().__init__(parent)
@@ -250,10 +280,11 @@ class LLMReplyWorker(QtCore.QThread):
         self.emotion = emotion
         self.steps = steps
         self.memories = memories
+        self.history = history
 
     def run(self) -> None:
         try:
-            reply = self.client.generate_reply(self.message, self.emotion, self.steps, self.memories)
+            reply = self.client.generate_reply(self.message, self.emotion, self.steps, self.memories, self.history)
             self.reply_ready.emit(reply)
         except Exception as exc:  # noqa: BLE001
             self.error.emit(str(exc))
@@ -365,7 +396,7 @@ class Neuron:
         self.fatigue = 0.0
 
         self.memory = deque(maxlen=MEMORY_LIMIT)
-        self.memory_threshold = 1.2
+        self.memory_threshold = 0.9
 
     def connect_to(self, other: "Neuron") -> Edge:
         for e in self.outgoing:
@@ -383,7 +414,10 @@ class Neuron:
 
     def _delta_connections(self, D: float, S: float, NE: float, M: float) -> int:
         gate = (D + NE) - (S + M)
-        delta = int(round(gate * CONNECTION_DELTA_SCALE))
+        raw = gate * CONNECTION_DELTA_SCALE
+        if abs(raw) < 0.5:
+            return 0
+        delta = int(math.copysign(math.ceil(abs(raw)), raw))
         return max(-CONNECTION_DELTA_SCALE, min(CONNECTION_DELTA_SCALE, delta))
 
     def _specific_op(self, K_in: float, V_in: Vec4, g_chem: Vec4) -> Tuple[float, Vec4, int]:
@@ -462,31 +496,17 @@ class Neuron:
         MAX_INBOX = 16
         if len(self._inbox) > MAX_INBOX:
             sorted_inbox = sorted(self._inbox, key=lambda be: be[0].K, reverse=True)
-            self._inbox = deque(sorted_inbox[:MAX_INBOX])
+            keep_top = int(MAX_INBOX * 0.75)
+            top_items = sorted_inbox[:keep_top]
+            rest_items = sorted_inbox[keep_top:]
+            sample_count = MAX_INBOX - len(top_items)
+            sampled = random.sample(rest_items, k=min(sample_count, len(rest_items)))
+            self._inbox = deque(top_items + sampled)
 
-        last_box = self._inbox[-1][0]
-
-        v_acc = [0.0, 0.0, 0.0, 0.0]
-        k_acc = 0.0
-        w_acc = 0.0
-
-        for box, edge in self._inbox:
-            w = max(1e-6, abs(edge.W) * max(1e-6, abs(edge.src.W)))
-            for j in range(4):
-                v_acc[j] += w * box.V[j]
-            k_acc += w * box.K
-            w_acc += w
-
-        if w_acc <= 0:
-            V_in: Vec4 = (0.5, 0.5, 0.5, 0.5)
-            K_in = 0.0
-        else:
-            V_in = tuple(v_acc[j] / w_acc for j in range(4))  # type: ignore
-            K_in = clamp(k_acc / w_acc, K_MIN, K_MAX)
-
-        if any(box.K > self.memory_threshold for box, _ in self._inbox):
-            if (not self.memory) or (self.memory[-1] != last_box.IPT):
-                self.memory.append(last_box.IPT)
+        strongest_box = max(self._inbox, key=lambda be: be[0].K)[0]
+        if strongest_box.K > self.memory_threshold:
+            if (not self.memory) or (self.memory[-1] != strongest_box.IPT):
+                self.memory.append(strongest_box.IPT)
 
         outboxes: List[DataBox] = []
         total_d_conn = 0
@@ -503,7 +523,9 @@ class Neuron:
             if len(trace_travel) > 300:
                 continue
 
-            K_raw, V_out, d_conn = self._specific_op(K_in=box.K, V_in=V_in, g_chem=global_chem)
+            K_in = clamp(box.K, K_MIN, K_MAX)
+            V_in = tuple(float(x) for x in box.V)
+            K_raw, V_out, d_conn = self._specific_op(K_in=K_in, V_in=V_in, g_chem=global_chem)
             total_d_conn += d_conn
 
             K_out = clamp(K_raw * K_LEAK + K_SPIKE_BONUS_ALPHA * V_out[2], K_MIN, K_MAX)
@@ -514,14 +536,14 @@ class Neuron:
                     K=K_out,
                     V=tuple(float(x) for x in V_out),   # ✅ 반드시 있어야 함
                     trace=trace_travel,
-                    IPT=last_box.IPT,
+                    IPT=box.IPT,
                 )
             )
             fired = True
 
             if self is net.terminal and not net.arrived:
                 # "충분한 활성(K)" + "최소 경로 길이" 조건
-                if K_out >= 0.90 and len(trace_travel) >= 50:
+                if K_out >= 0.75 and len(trace_travel) >= 25:
                     net.arrived = True
                     net.arrival_box = outboxes[-1]
 
@@ -537,7 +559,7 @@ class Neuron:
         self._inbox.clear()
 
         if fired:
-            self.off_ticks = 2
+            self.off_ticks = 1
             self.fatigue = min(self.fatigue + 0.05, 1.0)
 
 
@@ -578,6 +600,7 @@ class Network:
 
     def inject(self, target: Neuron, box: DataBox) -> None:
         dummy = Neuron("Input", "exc", target.position)
+        dummy.W = 1.0
         edge = Edge(src=dummy, dst=target, W=1.0)
         target._next_inbox.append((box, edge))
         self.arrived = False
@@ -629,12 +652,12 @@ def mix_emotions(curr: Vec4, prev: Vec4) -> Vec4:
 
     for i in range(4):
         diff = curr[i] - prev[i]
-        base_gain = 0.4
+        base_gain = 0.55
         intensity = min(1.0, abs(diff) * 1.8 + max(curr[i], prev[i]) * 0.3)
         gain = (base_gain + 0.5 * intensity) * global_boost
         gain = min(gain, 0.95)
 
-        homeo_gain = 0.02
+        homeo_gain = 0.005
         homeostasis = (0.5 - prev[i]) * homeo_gain
 
         val = prev[i] + gain * diff + homeostasis
@@ -696,10 +719,10 @@ class SimulationController(QtCore.QObject):
         # ✅ 시뮬 파라미터(기록용)
         self.sim_ticks_per_sec = 5200
         self.packet_speed_per_sec = 7.5
-        self.tick_sample_limit = 70
-        self.trail_ticks = 16
-        self.max_ticks = 220
-        self.max_ticks_per_frame = 160
+        self.tick_sample_limit = 120
+        self.trail_ticks = 22
+        self.max_ticks = 320
+        self.max_ticks_per_frame = 200
 
         self.apply_arrival_dampen = False  # 기본 OFF
 
@@ -1338,6 +1361,8 @@ class ChatWindow(QtWidgets.QMainWindow):
         self.brain_history: List[Vec4] = []
         self.steps_history: List[int] = []
         self.text_history: List[str] = []
+        self.turn_history: List[Dict[str, Any]] = []
+        self._pending_turn: Optional[Dict[str, Any]] = None
         self.last_flow_ticks: List[int] = []
         self.last_flow_actives: List[int] = []
 
@@ -1684,6 +1709,17 @@ class ChatWindow(QtWidgets.QMainWindow):
                 f"memories={len(memories)}"
             )
 
+        self._pending_turn = {
+            "user": user_text,
+            "assistant": "",
+            "brain_vec": brain_vec,
+            "raw_vec": raw_vec,
+            "chem_turn": chem_turn,
+            "mood": self.current_mood,
+            "steps": steps_taken,
+        }
+        history_for_prompt = self.turn_history + [self._pending_turn]
+
         # 8) current_mood를 LLM에 넣어 reply 생성
         self.status_lbl.setText("LLM: generating reply...")
         self.reply_worker = LLMReplyWorker(
@@ -1692,6 +1728,7 @@ class ChatWindow(QtWidgets.QMainWindow):
             emotion=self.current_mood,
             steps=steps_taken,
             memories=memories,
+            history=history_for_prompt,
             parent=self,
         )
         self.reply_worker.reply_ready.connect(self._on_reply_ready)
@@ -1700,6 +1737,10 @@ class ChatWindow(QtWidgets.QMainWindow):
 
     def _on_reply_ready(self, reply: str) -> None:
         self._append_bot(reply)
+        if self._pending_turn is not None:
+            self._pending_turn["assistant"] = reply
+            self.turn_history.append(self._pending_turn)
+            self._pending_turn = None
         self.status_lbl.setText("ready")
         self._unlock_input()
 
